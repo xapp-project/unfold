@@ -20,7 +20,9 @@ APP_ID = "org.x.unfold"
 
 class UnfoldApplication(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        # every launch is its own process, with its own window
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE | Gio.ApplicationFlags.NON_UNIQUE)
         for name, description in (("compress", "Ask how to create an archive from the files"),
                                   ("extract-here", "Extract the archives next to themselves"),
                                   ("extract", "Ask where to extract the archives")):
@@ -45,19 +47,12 @@ class UnfoldApplication(Gtk.Application):
         }.items():
             self.set_accels_for_action(action, accels)
 
-    def do_activate(self):
-        windows = self.get_windows()
-        if windows:
-            windows[0].present()
-        else:
-            self.new_window()
-
     def do_command_line(self, cmdline):
         options = cmdline.get_options_dict().end().unpack()
         paths = [cmdline.create_file_for_arg(arg).get_path()
                  for arg in cmdline.get_arguments()[1:] if not arg.startswith("-")]
         if not paths:
-            self.do_activate()
+            self.new_window()
         elif "compress" in options:
             self.run_without_window(self.compress_files, paths)
         elif "extract-here" in options:
@@ -65,8 +60,11 @@ class UnfoldApplication(Gtk.Application):
         elif "extract" in options:
             self.run_without_window(self.extract_archives_to, paths)
         else:
-            for path in paths:
-                self.open_path(path)
+            # Only accept one archive path
+            self.new_window().open_archive(paths[0])
+            # If there are more paths given to us, launch new instances of unfold for them
+            for path in paths[1:]:
+                Gio.Subprocess.new([cmdline.get_arguments()[0], path], Gio.SubprocessFlags.NONE)
         return 0
 
     def run_without_window(self, function, paths):
@@ -139,20 +137,6 @@ class UnfoldApplication(Gtk.Application):
         window = UnfoldWindow(self)
         window.present()
         return window
-
-    def open_path(self, path):
-        """Shows the archive in the window that has it, or in one that is empty, or in a new one."""
-        windows = self.get_windows()
-        for window in windows:
-            if window.archive and window.archive.path == path:
-                window.present()
-                return
-        for window in windows:
-            if window.archive is None and not window.pending:
-                window.present()
-                window.open_archive(path)
-                return
-        self.new_window().open_archive(path)
 
     def show_about(self):
         about = Gtk.AboutDialog(transient_for=self.get_active_window(), modal=True, program_name="Unfold",

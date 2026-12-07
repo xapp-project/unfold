@@ -110,7 +110,6 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         self.set_icon_name("unfold")
         self.archive = None
         self.folder = ""
-        self.pending = False   # an archive is being opened
         self.closing = False
         self.temp_dirs = []
 
@@ -343,10 +342,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
     # -- opening -----------------------------------------------------------
 
     def open_archive(self, path, password=None):
-        self.pending = True
-
         def finished(archive):
-            self.pending = False
             if archive:
                 self.set_archive(archive)
 
@@ -368,7 +364,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.OK else None
         chooser.destroy()
         if path:
-            self.get_application().open_path(path)
+            self.open_archive(path)
 
     def on_row_activated(self, _view, tree_path, _column):
         row = self.sorted[tree_path]
@@ -438,7 +434,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
     # -- creating ----------------------------------------------------------
 
     def create(self, paths=None):
-        create_archive_task(self, paths or [], lambda out: out and self.get_application().open_path(out),
+        create_archive_task(self, paths or [], lambda out: out and self.open_archive(out),
                             lambda: not self.closing)
 
     def on_create(self, *_args):
