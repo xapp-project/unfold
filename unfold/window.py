@@ -129,6 +129,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         self.extract_button.hide()   # nothing to extract on the welcome page
 
         self.stack = Gtk.Stack()
+        self.stack.add_named(Gtk.Box(), "empty")
         self.stack.add_named(self.build_welcome(), "welcome")
         self.stack.add_named(self.build_browser(), "browser")
         self.add(self.stack)
@@ -345,6 +346,8 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         def finished(archive):
             if archive:
                 self.set_archive(archive)
+            elif self.archive is None:
+                self.stack.set_visible_child_name("welcome")
 
         open_archive_task(self, path, finished, password, lambda: not self.closing)
 

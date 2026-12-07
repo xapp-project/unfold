@@ -61,7 +61,7 @@ class UnfoldApplication(Gtk.Application):
             self.run_without_window(self.extract_archives_to, paths)
         else:
             # Only accept one archive path
-            self.new_window().open_archive(paths[0])
+            self.new_window(paths[0])
             # If there are more paths given to us, launch new instances of unfold for them
             for path in paths[1:]:
                 Gio.Subprocess.new([cmdline.get_arguments()[0], path], Gio.SubprocessFlags.NONE)
@@ -133,9 +133,13 @@ class UnfoldApplication(Gtk.Application):
         self.hold()
         create_archive_task(None, paths, lambda _out: self.release())
 
-    def new_window(self):
+    def new_window(self, path=None):
         window = UnfoldWindow(self)
         window.present()
+        if path:
+            window.open_archive(path)
+        else:
+            window.stack.set_visible_child_name("welcome")
         return window
 
     def show_about(self):
