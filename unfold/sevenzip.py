@@ -57,6 +57,7 @@ def run(args, cwd=None, password=None, protect=False, cancelled=None):
             output, _unused = process.communicate(input=stdin, timeout=0.2)
             break
         except subprocess.TimeoutExpired:
+            stdin = None
             if cancelled and cancelled():
                 process.kill()
                 process.communicate()
