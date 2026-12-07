@@ -1,3 +1,23 @@
+unfold (1.0.6) adrien; urgency=medium
+
+  [ Punio ]
+  * Use generic name for window title (#8)
+
+  [ Michael Webster ]
+  * application.py: Don't lose the startup id when launched again
+
+  [ Clement Lefebvre ]
+  * sevenzip: Fix password-protected archives failing on slower machines
+  * dialogs: Stop the progress window's timers with a flag
+  * sevenzip: Allow safe relative symlinks during extraction
+  * Implement progress report
+  * gtkapplication: Don't use singleton anymore
+  * ui: Add an empty page
+  * progress: Use Gtk.MessageDialog
+  * l10n: Update POT
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 07 Dec 2026 13:58:32 +0000
+
 unfold (1.0.5) adrien; urgency=medium
 
   * l10n: Update translations
