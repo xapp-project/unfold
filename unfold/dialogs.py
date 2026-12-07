@@ -71,8 +71,21 @@ def run_task(parent, title, work, done):
     bar.set_size_request(320, -1)
     box.add(bar)
     box.show_all()
-    timers = [GLib.timeout_add(300, lambda: dialog.show() and False),
-              GLib.timeout_add(100, lambda: bar.pulse() or True)]
+    finished = threading.Event()
+
+    def show():
+        if not finished.is_set():
+            dialog.show()
+        return False
+
+    def pulse():
+        if finished.is_set():
+            return False
+        bar.pulse()
+        return True
+
+    GLib.timeout_add(300, show)
+    GLib.timeout_add(100, pulse)
 
     def run():
         result = error = None
@@ -83,8 +96,7 @@ def run_task(parent, title, work, done):
         GLib.idle_add(finish, result, error)
 
     def finish(result, error):
-        for timer in timers:
-            GLib.source_remove(timer)
+        finished.set()
         dialog.destroy()
         done(result, error)
         return False
