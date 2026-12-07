@@ -180,7 +180,7 @@ class Archive:
                 if not entry.is_dir and os.path.lexists(os.path.join(dest, entry.path))]
 
     def extract(self, dest, selection=None, overwrite=True, cancelled=None):
-        args = ["x", "-y", "-aoa" if overwrite else "-aos", "-spd", "-scsUTF-8", "-o" + dest, self.source]
+        args = ["x", "-y", "-aoa" if overwrite else "-aos", "-snld", "-spd", "-scsUTF-8", "-o" + dest, self.source]
         listing = None
         if selection is not None:
             handle, listing = tempfile.mkstemp(prefix="unfold-list-")
