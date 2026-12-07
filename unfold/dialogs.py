@@ -59,7 +59,8 @@ def ask_password(parent, wrong=False):
 
 
 def run_task(parent, title, work, done):
-    """Calls work(cancelled) in a thread, with a window to cancel it, then done(result, error) here."""
+    """Calls work(cancelled, progress) in a thread, with a window to cancel it, then done(result, error) here.
+    progress(fraction), from 0 to 1, moves the bar. Until it is called, the bar only shows that it is busy."""
     cancel = threading.Event()
     dialog = Gtk.Dialog(title=title, transient_for=parent, modal=True, resizable=False)
     dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
@@ -72,6 +73,7 @@ def run_task(parent, title, work, done):
     box.add(bar)
     box.show_all()
     finished = threading.Event()
+    has_progress = threading.Event()
 
     def show():
         if not finished.is_set():
@@ -81,8 +83,18 @@ def run_task(parent, title, work, done):
     def pulse():
         if finished.is_set():
             return False
-        bar.pulse()
+        if not has_progress.is_set():
+            bar.pulse()
         return True
+
+    def set_fraction(fraction):
+        if not finished.is_set():
+            bar.set_fraction(fraction)
+        return False
+
+    def progress(fraction):
+        has_progress.set()
+        GLib.idle_add(set_fraction, fraction)
 
     GLib.timeout_add(300, show)
     GLib.timeout_add(100, pulse)
@@ -90,7 +102,7 @@ def run_task(parent, title, work, done):
     def run():
         result = error = None
         try:
-            result = work(cancel.is_set)
+            result = work(cancel.is_set, progress)
         except Exception as e:
             error = e
         GLib.idle_add(finish, result, error)
@@ -272,7 +284,8 @@ def open_archive_task(parent, path, finished, password=None, alive=lambda: True)
         else:
             finished(archive)
 
-    run_task(parent, _("Opening"), lambda cancelled: sevenzip.Archive(path, password, cancelled), done)
+    run_task(parent, _("Opening"),
+             lambda cancelled, progress: sevenzip.Archive(path, password, cancelled, progress), done)
 
 
 def extract_task(parent, archive, dest, selection, overwrite, finished, alive=lambda: True):
@@ -290,7 +303,8 @@ def extract_task(parent, archive, dest, selection, overwrite, finished, alive=la
         else:
             finished(True)
 
-    run_task(parent, _("Extracting"), lambda cancelled: archive.extract(dest, selection, overwrite, cancelled), done)
+    run_task(parent, _("Extracting"),
+             lambda cancelled, progress: archive.extract(dest, selection, overwrite, cancelled, progress), done)
 
 
 def create_archive_task(parent, paths, finished, alive=lambda: True):
@@ -316,4 +330,5 @@ def create_archive_task(parent, paths, finished, alive=lambda: True):
         else:
             finished(out)
 
-    run_task(parent, _("Creating"), lambda cancelled: sevenzip.create(out, fmt, sources, password, cancelled), done)
+    run_task(parent, _("Creating"),
+             lambda cancelled, progress: sevenzip.create(out, fmt, sources, password, cancelled, progress), done)

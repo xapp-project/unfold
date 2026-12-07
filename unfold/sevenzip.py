@@ -40,9 +40,32 @@ def get_program():
     return None
 
 
-def run(args, cwd=None, password=None, protect=False, cancelled=None):
+def get_io_counter(pid, name):
+    """Returns how many bytes a process has read ("rchar") or written ("wchar") so far."""
+    try:
+        with open("/proc/%d/io" % pid) as stream:
+            for line in stream:
+                key, _separator, value = line.partition(":")
+                if key == name:
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def get_tree_size(path):
+    """Returns the size of a file, or of all the files of a folder."""
+    if not os.path.isdir(path):
+        return os.path.getsize(path) if os.path.exists(path) else 0
+    return sum(os.path.getsize(os.path.join(root, name)) for root, _folders, names in os.walk(path)
+               for name in names if os.path.exists(os.path.join(root, name)))
+
+
+def run(args, cwd=None, password=None, protect=False, cancelled=None, progress=None, total=0, counter="wchar"):
     """Returns the output of 7-Zip. The password goes through its standard input, where ps can't see it:
-    7-Zip asks for it when an archive needs it, and when -p, without a password, tells it to protect one."""
+    7-Zip asks for it when an archive needs it, and when -p, without a password, tells it to protect one.
+    progress(fraction), from 0 to 1, is called while 7-Zip works. It is a guess: what 7-Zip has written
+    ("wchar") or read ("rchar") so far, out of total bytes. It is not what 7-Zip itself says."""
     args = [get_program()] + args
     stdin = None
     if password is not None:
@@ -62,6 +85,10 @@ def run(args, cwd=None, password=None, protect=False, cancelled=None):
                 process.kill()
                 process.communicate()
                 raise Cancelled()
+            if progress and total:
+                progress(min(get_io_counter(process.pid, counter) / total, 1))
+    if progress and total:
+        progress(1)
     lowered = output.lower()
     # 7-Zip shows its prompt even when it gets the password from the standard input
     if "wrong password" in lowered or "encrypted archive" in lowered or (
@@ -113,7 +140,7 @@ def get_listing(path, password, cancelled):
 
 
 class Archive:
-    def __init__(self, path, password=None, cancelled=None):
+    def __init__(self, path, password=None, cancelled=None, progress=None):
         self.path = path
         self.password = password
         self.source = path   # what 7-Zip works on: the .tar inside a .tar.gz
@@ -123,7 +150,8 @@ class Archive:
             # a compressed file: if what is inside is a tar, that is what we show
             self.tmp = tempfile.mkdtemp(prefix="unfold-")
             try:
-                run(["x", "-y", "-o" + self.tmp, path], cancelled=cancelled)
+                run(["x", "-y", "-o" + self.tmp, path], cancelled=cancelled, progress=progress,
+                    total=os.path.getsize(path), counter="rchar")
                 inner = os.path.join(self.tmp, os.listdir(self.tmp)[0])
                 try:
                     inner_kind, inner_entries = get_listing(inner, None, cancelled)
@@ -179,7 +207,7 @@ class Archive:
         return [entry.path for entry in self.get_covered(selection)
                 if not entry.is_dir and os.path.lexists(os.path.join(dest, entry.path))]
 
-    def extract(self, dest, selection=None, overwrite=True, cancelled=None):
+    def extract(self, dest, selection=None, overwrite=True, cancelled=None, progress=None):
         args = ["x", "-y", "-aoa" if overwrite else "-aos", "-snld", "-spd", "-scsUTF-8", "-o" + dest, self.source]
         listing = None
         if selection is not None:
@@ -188,13 +216,14 @@ class Archive:
                 stream.write("\n".join(sorted(selection)) + "\n")
             args.append("@" + listing)
         try:
-            run(args, password=self.password, cancelled=cancelled)
+            total = sum(entry.size for entry in self.get_covered(selection) if not entry.is_dir)
+            run(args, password=self.password, cancelled=cancelled, progress=progress, total=total)
         finally:
             if listing:
                 os.remove(listing)
 
 
-def create(out, fmt, sources, password=None, cancelled=None):
+def create(out, fmt, sources, password=None, cancelled=None, progress=None):
     """Makes the archive out of these files and folders, replacing any file that is already there."""
     suffix, kind, can_protect = fmt
     if not can_protect:
@@ -215,11 +244,19 @@ def create(out, fmt, sources, password=None, cancelled=None):
         for source in sources:
             source = source.rstrip("/")
             parents.setdefault(os.path.dirname(source), []).append(os.path.basename(source))
-        for parent, names in parents.items():
-            run(["a"] + options + [target] + names, cwd=parent, password=password or None,
-                protect=bool(password), cancelled=cancelled)
+        # one run of 7-Zip per folder that the files come from. For a compressed tar they only make the tar, which
+        # is quick: what takes time, and what the progress shows, is the compression of it
+        def get_step_progress(number):
+            if progress and kind not in COMPRESSORS:
+                return lambda fraction: progress((number + fraction) / len(parents))
+
+        for number, (parent, names) in enumerate(parents.items()):
+            total = sum(get_tree_size(os.path.join(parent, name)) for name in names)
+            run(["a"] + options + [target] + names, cwd=parent, password=password or None, protect=bool(password),
+                cancelled=cancelled, progress=get_step_progress(number), total=total, counter="rchar")
         if kind in COMPRESSORS:
-            run(["a", "-t" + kind, out, target], cancelled=cancelled)
+            run(["a", "-t" + kind, out, target], cancelled=cancelled, progress=progress,
+                total=os.path.getsize(target), counter="rchar")
     except BaseException:
         if os.path.lexists(out):
             os.remove(out)
