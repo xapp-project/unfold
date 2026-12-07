@@ -57,7 +57,7 @@ class UnfoldApplication(Gtk.Application):
         paths = [cmdline.create_file_for_arg(arg).get_path()
                  for arg in cmdline.get_arguments()[1:] if not arg.startswith("-")]
         if not paths:
-            self.activate()
+            self.do_activate()
         elif "compress" in options:
             self.run_without_window(self.compress_files, paths)
         elif "extract-here" in options:
