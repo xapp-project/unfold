@@ -62,16 +62,16 @@ def run_task(parent, title, work, done):
     """Calls work(cancelled, progress) in a thread, with a window to cancel it, then done(result, error) here.
     progress(fraction), from 0 to 1, moves the bar. Until it is called, the bar only shows that it is busy."""
     cancel = threading.Event()
-    dialog = Gtk.Dialog(title=title, transient_for=parent, modal=True, resizable=False)
+    # a message dialog, like the others. The empty secondary text makes the heading bold: it is not needed after that
+    dialog = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.OTHER,
+                               text=title, secondary_text="")
+    dialog.get_message_area().get_children()[1].destroy()
     dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
     dialog.connect("response", lambda *_args: cancel.set())
-    box = dialog.get_content_area()
-    box.set_spacing(12)
-    box.set_border_width(12)
-    bar = Gtk.ProgressBar(text=title, show_text=True)
+    bar = Gtk.ProgressBar()
     bar.set_size_request(320, -1)
-    box.add(bar)
-    box.show_all()
+    dialog.get_message_area().add(bar)
+    bar.show()
     finished = threading.Event()
     has_progress = threading.Event()
 
