@@ -70,7 +70,8 @@ def run(args, cwd=None, password=None, protect=False, cancelled=None, progress=N
     stdin = None
     if password is not None:
         if protect:
-            args.append("-p")
+            # Place -p right after the command, to make sure it's before "--".
+            args.insert(2, "-p")
         # twice: when it protects an archive, 7-Zip asks to confirm
         stdin = (password + "\n") * 2
     process = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -252,7 +253,7 @@ def create(out, fmt, sources, password=None, cancelled=None, progress=None):
 
         for number, (parent, names) in enumerate(parents.items()):
             total = sum(get_tree_size(os.path.join(parent, name)) for name in names)
-            run(["a"] + options + [target] + names, cwd=parent, password=password or None, protect=bool(password),
+            run(["a"] + options + [target, "--"] + names, cwd=parent, password=password or None, protect=bool(password),
                 cancelled=cancelled, progress=get_step_progress(number), total=total, counter="rchar")
         if kind in COMPRESSORS:
             run(["a", "-t" + kind, out, target], cancelled=cancelled, progress=progress,
