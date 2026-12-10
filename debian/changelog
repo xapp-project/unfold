@@ -1,3 +1,9 @@
+unfold (1.0.7) adrien; urgency=medium
+
+  * sevenzip: Fix archive creation with file names starting with - or @
+
+ -- Clement Lefebvre <root@linuxmint.com>  Thu, 10 Dec 2026 11:55:19 +0000
+
 unfold (1.0.6) adrien; urgency=medium
 
   [ Punio ]
