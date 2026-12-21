@@ -8,6 +8,15 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
+try:
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11
+    from Xlib import X, display as xlib_display
+except (ImportError, ValueError):
+    GdkX11 = None
+    X = None
+    xlib_display = None
+
 from unfold import _, sevenzip
 from unfold.config import DATA_DIR
 from unfold.dialogs import (ask_conflicts, create_archive_task, extract_task, get_icon, message,
@@ -60,6 +69,7 @@ ARCHIVE_TYPES = [
 ]
 
 NAME, PATH, IS_DIR, SIZE, MODIFIED, TYPE = 1, 2, 3, 4, 5, 6
+TARGET_XDS, TARGET_URI_LIST = 0, 1
 
 
 # File types (this lets us sort files by generic type)
@@ -112,6 +122,16 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         self.folder = ""
         self.closing = False
         self.temp_dirs = []
+        target = Gtk.TargetEntry.new("XdndDirectSave0", 0, TARGET_XDS) if self.supports_xds() \
+            else Gtk.TargetEntry.new("text/uri-list", 0, TARGET_URI_LIST)
+        self.drag_targets = Gtk.TargetList.new([target])
+        self.drag_origin = None
+        self.drag_pending_unselect = None
+        self.drag_uris = None
+        self.drag_dispatched = False
+        self.drag_extracting = False
+        self.drag_waiters = []
+        self.drag_loop = None
 
         self.header = Gtk.HeaderBar(title=_("Archive Manager"), show_close_button=True)
         menu = Gtk.Menu()
@@ -196,8 +216,17 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         self.view.set_rubber_banding(True)
         self.selection = self.view.get_selection()
         self.selection.set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.selection.set_select_function(lambda *_args: self.drag_pending_unselect is None)
         self.selection.connect("changed", self.on_selection_changed)
         self.view.connect("row-activated", self.on_row_activated)
+        self.view.connect("button-press-event", self.on_view_button_press)
+        self.view.connect("motion-notify-event", self.on_view_motion)
+        self.view.connect("button-release-event", self.on_view_button_release)
+        self.view.connect("key-press-event", self.on_view_key_press)
+        self.view.connect("grab-broken-event", lambda *_args: self.clear_drag_gesture() or False)
+        self.view.connect("drag-begin", self.on_drag_begin)
+        self.view.connect("drag-data-get", self.on_drag_data_get)
+        self.view.connect("drag-end", self.on_drag_end)
 
         column = Gtk.TreeViewColumn(title=_("Name"))
         column.set_expand(True)
@@ -229,7 +258,10 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         scrolled.add(self.view)
         box.pack_start(scrolled, True, True, 0)
         self.status = Gtk.Label(xalign=0, margin_start=3)
-        box.pack_start(self.status, False, False, 0)
+        self.status_box = Gtk.EventBox()
+        self.status_box.add(self.status)
+        self.status_box.connect("button-press-event", self.on_blank_button_press)
+        box.pack_start(self.status_box, False, False, 0)
         return box
 
     def size_data(self, _column, renderer, model, tree_iter, _data):
@@ -270,6 +302,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
 
     def show_folder(self, folder):
         self.folder = folder
+        self.clear_drag_gesture()
         self.store.clear()
         for entry in self.archive.get_children(folder):
             self.store.append([get_icon(entry.name, entry.is_dir), entry.name, entry.path, entry.is_dir,
@@ -335,6 +368,11 @@ class UnfoldWindow(Gtk.ApplicationWindow):
 
     def on_destroy(self, _window):
         self.closing = True
+        if self.drag_loop and self.drag_loop.is_running():
+            self.drag_loop.quit()
+        for waiter in self.drag_waiters:
+            if waiter.is_running():
+                waiter.quit()
         if self.archive:
             self.archive.close()
         for folder in self.temp_dirs:
@@ -378,6 +416,268 @@ class UnfoldWindow(Gtk.ApplicationWindow):
 
     def on_up(self, *_args):
         self.show_folder(self.folder.rpartition("/")[0])
+
+    # -- drag and drop -----------------------------------------------------
+
+    def clear_drag_gesture(self):
+        self.drag_origin = None
+        self.drag_pending_unselect = None
+        self.view.set_rubber_banding(True)
+
+    def select_single_path(self, path):
+        self.selection.unselect_all()
+        self.selection.select_path(path)
+        self.view.set_cursor(path, None, False)
+
+    def on_view_button_press(self, _view, event):
+        """Preserves multi-selection when pressing an already-selected row without blocking TreeView clicks."""
+        if event.window != self.view.get_bin_window() or event.button != 1:
+            return False
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            self.clear_drag_gesture()
+            return False
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        if mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+            self.clear_drag_gesture()
+            return False
+        path_info = self.view.get_path_at_pos(int(event.x), int(event.y))
+        if path_info is None:
+            self.clear_drag_gesture()
+            self.selection.unselect_all()
+            return False
+        path = path_info[0]
+        # Suppress rubber-banding while dragging a row, but pass BUTTON_PRESS through so double-click works.
+        self.view.set_rubber_banding(False)
+        self.drag_pending_unselect = path if self.selection.path_is_selected(path) else None
+        self.drag_origin = (int(event.x), int(event.y))
+        return False
+
+    def on_view_motion(self, _view, event):
+        if self.drag_origin is None or event.window != self.view.get_bin_window():
+            return False
+        if not (event.state & Gdk.ModifierType.BUTTON1_MASK):
+            self.clear_drag_gesture()
+            return False
+        if not self.view.drag_check_threshold(self.drag_origin[0], self.drag_origin[1], int(event.x), int(event.y)):
+            return False
+        self.clear_drag_gesture()
+        if self.archive is None or not self.get_selected_paths():
+            return False
+        self.view.drag_begin_with_coordinates(self.drag_targets, Gdk.DragAction.COPY, 1, event,
+                                              int(event.x), int(event.y))
+        return True
+
+    def on_view_button_release(self, _view, event):
+        if event.button != 1:
+            return False
+        pending = self.drag_pending_unselect
+        self.clear_drag_gesture()
+        if pending is not None:
+            self.select_single_path(pending)
+        return False
+
+    def on_view_key_press(self, _view, event):
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        if event.keyval == Gdk.KEY_Escape and not mods:
+            self.clear_drag_gesture()
+            self.selection.unselect_all()
+        return False
+
+    def on_blank_button_press(self, _widget, event):
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        if event.button == 1 and not (mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)):
+            self.clear_drag_gesture()
+            self.selection.unselect_all()
+        return False
+
+    def supports_xds(self):
+        return GdkX11 is not None and xlib_display is not None and isinstance(self.get_display(), GdkX11.X11Display)
+
+    def _with_x11_window(self, gdk_window, callback):
+        if not gdk_window or not self.supports_xds():
+            return None
+        dpy = xlib_display.Display()
+        try:
+            win = dpy.create_resource_object("window", GdkX11.X11Window.get_xid(gdk_window))
+            prop = dpy.intern_atom("XdndDirectSave0")
+            mime = dpy.intern_atom("text/plain")
+            result = callback(win, prop, mime)
+            dpy.sync()
+            return result
+        except Exception:
+            return None
+        finally:
+            dpy.close()
+
+    def set_xds_filename(self, gdk_window, name):
+        self._with_x11_window(gdk_window, lambda win, prop, mime: win.change_property(prop, mime, 8, name.encode("utf-8")))
+
+    def get_xds_destination(self, gdk_window):
+        def read(win, prop, _mime):
+            data = win.get_full_property(prop, X.AnyPropertyType)
+            return bytes(data.value).decode("utf-8", errors="replace").rstrip("\x00") if data else None
+
+        uri = self._with_x11_window(gdk_window, read)
+        if not uri:
+            return None
+        path = Gio.File.new_for_uri(uri).get_path()
+        return os.path.dirname(path) if path else None
+
+    def on_drag_begin(self, _view, context):
+        self.drag_uris = None
+        self.drag_dispatched = False
+        self.drag_extracting = False
+        model, tree_paths = self.selection.get_selected_rows()
+        if len(tree_paths) == 1:
+            gicon = model[tree_paths[0]][0]
+        else:
+            gicon = Gio.ThemedIcon.new_from_names(["document-multiple", "text-x-generic"])
+        Gtk.drag_set_icon_gicon(context, gicon, 0, 0)
+        if self.supports_xds():
+            paths = self.get_selected_paths()
+            if paths:
+                self.set_xds_filename(context.get_source_window(), os.path.basename(sorted(paths)[0]))
+
+    def on_drag_data_get(self, _view, context, selection_data, info, _time):
+        paths = self.get_selected_paths()
+        if not paths or self.archive is None:
+            return
+        if info == TARGET_XDS:
+            if self.drag_dispatched:
+                selection_data.set(selection_data.get_target(), 8, b"S")
+                return
+            dest_dir = self.get_xds_destination(context.get_source_window())
+            if not dest_dir or not os.path.isdir(dest_dir):
+                selection_data.set(selection_data.get_target(), 8, b"E")
+                return
+            self.drag_dispatched = True
+            selection_data.set(selection_data.get_target(), 8, b"S")
+            GLib.idle_add(self.extract_for_drop, dest_dir, paths)
+            return
+
+        if self.drag_uris is None:
+            if self.drag_extracting:
+                # Nemo probes text/uri-list on motion events; wait on the active extraction instead of re-entering.
+                waiter = GLib.MainLoop()
+                self.drag_waiters.append(waiter)
+                waiter.run()
+            else:
+                self.drag_extracting = True
+                try:
+                    result = self.extract_for_drag(paths)
+                    if self.drag_uris is None:
+                        self.drag_uris = result or []
+                finally:
+                    self.drag_extracting = False
+                    for waiter in self.drag_waiters:
+                        if waiter.is_running():
+                            waiter.quit()
+                    self.drag_waiters.clear()
+        if self.drag_uris:
+            selection_data.set_uris(self.drag_uris)
+
+    def on_drag_end(self, _view, _context):
+        self.drag_uris = None
+        self.drag_dispatched = False
+        self.clear_drag_gesture()
+
+    def move_extracted(self, src, dst, overwrite):
+        """Moves an extracted file or folder from staging into dst, honoring overwrite for conflicts."""
+        if not os.path.lexists(dst):
+            os.replace(src, dst)
+            return
+        if os.path.isdir(src) and not os.path.islink(src) and os.path.isdir(dst) and not os.path.islink(dst):
+            for name in os.listdir(src):
+                self.move_extracted(os.path.join(src, name), os.path.join(dst, name), overwrite)
+            return
+        if not overwrite:
+            return
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            shutil.rmtree(dst)
+        else:
+            os.unlink(dst)
+        os.replace(src, dst)
+
+    def extract_for_drop(self, dest_dir, paths):
+        """Extracts dropped archive paths directly into dest_dir outside the drag grab."""
+        if self.closing or self.archive is None:
+            return False
+        selection = None if set(self.archive.entries).issubset(paths) else paths
+        if not self.unlock(selection):
+            return False
+        prefix = self.folder + "/" if self.folder else ""
+        conflicts = [
+            entry.path for entry in self.archive.get_covered(selection)
+            if not entry.is_dir and os.path.lexists(os.path.join(dest_dir, entry.path[len(prefix):]))
+        ]
+        overwrite = True
+        if conflicts:
+            answer = ask_conflicts(self, len(conflicts))
+            if answer is None:
+                return False
+            overwrite = answer == "replace"
+        if not self.folder:
+            self.extract_task(dest_dir, selection, overwrite, lambda: None)
+            return False
+        try:
+            stage = tempfile.mkdtemp(prefix=".unfold-tmp-", dir=dest_dir)
+        except OSError as error:
+            message(self, _("Could not extract"), str(error))
+            return False
+
+        def on_done(ok):
+            try:
+                if ok and not self.closing:
+                    for path in sorted(paths):
+                        src = os.path.join(stage, path)
+                        if os.path.lexists(src):
+                            self.move_extracted(src, os.path.join(dest_dir, os.path.basename(path)), overwrite)
+            except OSError as error:
+                message(self, _("Could not extract"), str(error))
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+
+        extract_task(self, self.archive, stage, selection, True, on_done, lambda: not self.closing)
+        return False
+
+    def extract_for_drag(self, paths):
+        """Extracts selected archive paths into a staging folder and returns their file:// URIs."""
+        selection = None if set(self.archive.entries).issubset(paths) else paths
+        if not self.unlock(selection):
+            return None
+        staging_dir = tempfile.mkdtemp(prefix="unfold-dnd-")
+        self.temp_dirs.append(staging_dir)
+
+        loop = GLib.MainLoop()
+        self.drag_loop = loop
+        done = False
+
+        def finished(ok):
+            nonlocal done
+            done = True
+            if not ok or self.closing:
+                if staging_dir in self.temp_dirs:
+                    self.temp_dirs.remove(staging_dir)
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                self.drag_uris = []
+            else:
+                self.drag_uris = [
+                    Gio.File.new_for_path(os.path.join(staging_dir, path)).get_uri()
+                    for path in sorted(paths)
+                    if os.path.lexists(os.path.join(staging_dir, path))
+                ]
+            self.drag_extracting = False
+            if loop.is_running():
+                loop.quit()
+            for waiter in self.drag_waiters:
+                if waiter.is_running():
+                    waiter.quit()
+
+        extract_task(self, self.archive, staging_dir, selection, True, finished, lambda: not self.closing)
+        if not done and not self.closing:
+            loop.run()
+        self.drag_loop = None
+        return self.drag_uris or None
 
     # -- extracting --------------------------------------------------------
 
