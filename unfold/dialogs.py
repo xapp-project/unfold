@@ -212,9 +212,9 @@ class CreateDialog(Gtk.Dialog):
 
     def get_chosen_paths(self, title, action):
         """Returns the paths that the user picks."""
-        chooser = Gtk.FileChooserDialog(title=title, transient_for=self, action=action, select_multiple=True)
-        chooser.add_buttons(_("Cancel"), Gtk.ResponseType.CANCEL, _("Add"), Gtk.ResponseType.OK)
-        paths = chooser.get_filenames() if chooser.run() == Gtk.ResponseType.OK else []
+        chooser = Gtk.FileChooserNative(title=title, transient_for=self, action=action, select_multiple=True,
+                                        accept_label=_("Add"), cancel_label=_("Cancel"))
+        paths = chooser.get_filenames() if chooser.run() == Gtk.ResponseType.ACCEPT else []
         chooser.destroy()
         return paths
 

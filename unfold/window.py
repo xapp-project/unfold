@@ -352,9 +352,9 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         open_archive_task(self, path, finished, password, lambda: not self.closing)
 
     def on_open(self, *_args):
-        chooser = Gtk.FileChooserDialog(title=_("Open Archive"), transient_for=self,
-                                        action=Gtk.FileChooserAction.OPEN)
-        chooser.add_buttons(_("Cancel"), Gtk.ResponseType.CANCEL, _("Open"), Gtk.ResponseType.OK)
+        chooser = Gtk.FileChooserNative(title=_("Open Archive"), transient_for=self,
+                                        action=Gtk.FileChooserAction.OPEN, accept_label=_("Open"),
+                                        cancel_label=_("Cancel"))
         archives = Gtk.FileFilter()
         archives.set_name(_("Archives"))
         for mime in ARCHIVE_TYPES:
@@ -364,7 +364,7 @@ class UnfoldWindow(Gtk.ApplicationWindow):
         everything.add_pattern("*")
         chooser.add_filter(archives)
         chooser.add_filter(everything)
-        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.OK else None
+        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
         chooser.destroy()
         if path:
             self.open_archive(path)
@@ -404,24 +404,16 @@ class UnfoldWindow(Gtk.ApplicationWindow):
     def on_extract(self, *_args):
         selection = self.get_selected_paths() or None
         stem = sevenzip.get_archive_stem(self.archive.path)
-        chooser = Gtk.FileChooserDialog(title=_("Extract to"), transient_for=self,
-                                        action=Gtk.FileChooserAction.SELECT_FOLDER)
-        chooser.add_buttons(_("Cancel"), Gtk.ResponseType.CANCEL, _("Extract"), Gtk.ResponseType.OK)
+        chooser = Gtk.FileChooserNative(title=_("Extract to"), transient_for=self,
+                                        action=Gtk.FileChooserAction.SELECT_FOLDER, accept_label=_("Extract"),
+                                        cancel_label=_("Cancel"))
         chooser.set_current_folder(os.path.dirname(self.archive.path))
-        wrap = None
-        if selection is None:
-            wrap = Gtk.CheckButton(label=_("Extract into a folder named “%s”") % stem)
-            # an archive that has a single folder at its top already makes its own
-            wrap.set_active(len(self.archive.get_children("")) != 1)
-            wrap.show()
-            chooser.set_extra_widget(wrap)
-        accepted = chooser.run() == Gtk.ResponseType.OK
+        accepted = chooser.run() == Gtk.ResponseType.ACCEPT
         dest = chooser.get_filename()
-        wrapped = wrap is not None and wrap.get_active()
         chooser.destroy()
         if not accepted or not dest:
             return
-        if wrapped:
+        if selection is None and len(self.archive.get_children("")) != 1:
             dest = os.path.join(dest, stem)
         if not self.unlock(selection):
             return

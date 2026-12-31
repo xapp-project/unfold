@@ -120,10 +120,10 @@ class UnfoldApplication(Gtk.Application):
 
     def extract_archives_to(self, paths):
         """Asks where to extract the archives."""
-        chooser = Gtk.FileChooserDialog(title=_("Extract to"), action=Gtk.FileChooserAction.SELECT_FOLDER)
-        chooser.add_buttons(_("Cancel"), Gtk.ResponseType.CANCEL, _("Extract"), Gtk.ResponseType.OK)
+        chooser = Gtk.FileChooserNative(title=_("Extract to"), action=Gtk.FileChooserAction.SELECT_FOLDER,
+                                        accept_label=_("Extract"), cancel_label=_("Cancel"))
         chooser.set_current_folder(os.path.dirname(paths[0]))
-        destination = chooser.get_filename() if chooser.run() == Gtk.ResponseType.OK else None
+        destination = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
         chooser.destroy()
         if destination:
             self.extract_archives(paths, destination)
