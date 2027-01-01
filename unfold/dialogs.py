@@ -11,8 +11,38 @@ from unfold import _, sevenzip
 
 
 def message(parent, text, secondary=None):
-    dialog = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
-                               buttons=Gtk.ButtonsType.CLOSE, text=text, secondary_text=secondary)
+    is_long = secondary is not None and (len(secondary) > 400 or secondary.count("\n") > 5)
+    dialog = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.CLOSE,
+        text=text,
+        secondary_text=None if is_long else secondary,
+    )
+    if is_long:
+        text_view = Gtk.TextView(
+            editable=False,
+            cursor_visible=False,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=8,
+            right_margin=8,
+            top_margin=6,
+            bottom_margin=6,
+        )
+        text_view.get_buffer().set_text(secondary)
+        scrolled = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_min_content_width(480)
+        scrolled.set_max_content_width(640)
+        scrolled.set_min_content_height(160)
+        scrolled.set_max_content_height(320)
+        scrolled.set_propagate_natural_width(True)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.add(text_view)
+        dialog.get_message_area().add(scrolled)
+        dialog.set_resizable(True)
+        scrolled.show_all()
     dialog.run()
     dialog.destroy()
 
@@ -42,7 +72,7 @@ def ask_conflicts(parent, count):
     return {Gtk.ResponseType.YES: "replace", Gtk.ResponseType.NO: "skip"}.get(response)
 
 
-def ask_password(parent, wrong=False):
+def make_password_dialog(parent, wrong=False):
     dialog = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
                                text=_("Password Required"),
                                secondary_text=_("The password was not accepted. Try again.") if wrong
@@ -52,16 +82,21 @@ def ask_password(parent, wrong=False):
     entry = Gtk.Entry(visibility=False, activates_default=True, input_purpose=Gtk.InputPurpose.PASSWORD)
     entry.show()
     dialog.get_message_area().add(entry)
+    return dialog, entry
+
+
+def ask_password(parent, wrong=False):
+    dialog, entry = make_password_dialog(parent, wrong=wrong)
     response = dialog.run()
     password = entry.get_text()
     dialog.destroy()
     return password if response == Gtk.ResponseType.OK else None
 
 
-def run_task(parent, title, work, done):
+def run_task(parent, title, work, done, cancel=None):
     """Calls work(cancelled, progress) in a thread, with a window to cancel it, then done(result, error) here.
     progress(fraction), from 0 to 1, moves the bar. Until it is called, the bar only shows that it is busy."""
-    cancel = threading.Event()
+    cancel = threading.Event() if cancel is None else cancel
     # a message dialog, like the others. The empty secondary text makes the heading bold: it is not needed after that
     dialog = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.OTHER,
                                text=title, secondary_text="")
@@ -288,23 +323,56 @@ def open_archive_task(parent, path, finished, password=None, alive=lambda: True)
              lambda cancelled, progress: sevenzip.Archive(path, password, cancelled, progress), done)
 
 
-def extract_task(parent, archive, dest, selection, overwrite, finished, alive=lambda: True):
+def unlock_archive_task(parent, archive, finished, alive=lambda: True, wrong=False):
+    """Prompts for and verifies an archive's password on open. Calls finished(True/False)."""
+    if not archive.encrypted or archive.password is not None:
+        finished(True)
+        return
+    password = ask_password(parent, wrong=wrong)
+    if password is None or not alive():
+        finished(False)
+        return
+
+    def done(_result, error):
+        if not alive() or isinstance(error, sevenzip.Cancelled):
+            finished(False)
+        elif isinstance(error, sevenzip.PasswordError):
+            unlock_archive_task(parent, archive, finished, alive, wrong=True)
+        elif error:
+            message(parent, _("Could not open the archive"), str(error))
+            finished(False)
+        else:
+            archive.password = password
+            finished(True)
+
+    run_task(parent, _("Verifying"),
+             lambda cancelled, _progress: archive.test_password(password, cancelled), done)
+
+
+def extract_task(parent, archive, dest, selection, overwrite, finished, alive=lambda: True, on_error=None, cancel=None):
     """Extracts. finished(True) is called when it worked, finished(False) otherwise."""
+    def report(text, secondary):
+        if on_error is not None:
+            on_error(text, secondary)
+        else:
+            message(parent, text, secondary)
+
     def done(_result, error):
         if not alive() or isinstance(error, sevenzip.Cancelled):
             finished(False)
         elif isinstance(error, sevenzip.PasswordError):
             archive.password = None
-            message(parent, _("Wrong password"), _("The password was not accepted."))
+            report(_("Wrong password"), _("The password was not accepted."))
             finished(False)
         elif error:
-            message(parent, _("Could not extract"), str(error))
+            report(_("Could not extract"), str(error))
             finished(False)
         else:
             finished(True)
 
     run_task(parent, _("Extracting"),
-             lambda cancelled, progress: archive.extract(dest, selection, overwrite, cancelled, progress), done)
+             lambda cancelled, progress: archive.extract(dest, selection, overwrite, cancelled, progress),
+             done, cancel=cancel)
 
 
 def create_archive_task(parent, paths, finished, alive=lambda: True):

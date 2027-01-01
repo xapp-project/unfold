@@ -3,8 +3,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+from gettext import ngettext
 
 from unfold import _
+
+MAX_ERROR_LINES = 100
+MAX_ERROR_LINE_LEN = 1000
 
 # (suffix, 7-Zip type, whether it can be protected by a password)
 FORMATS = [
@@ -61,6 +65,18 @@ def get_tree_size(path):
                for name in names if os.path.exists(os.path.join(root, name)))
 
 
+def format_error_lines(lines):
+    """Caps error lines and individual line lengths so error dialogs remain bounded and readable."""
+    shown = [
+        line if len(line) <= MAX_ERROR_LINE_LEN else line[:MAX_ERROR_LINE_LEN] + "…"
+        for line in lines[:MAX_ERROR_LINES]
+    ]
+    remaining = len(lines) - MAX_ERROR_LINES
+    if remaining > 0:
+        shown.append(ngettext("… and %d more error", "… and %d more errors", remaining) % remaining)
+    return "\n".join(shown)
+
+
 def run(args, cwd=None, password=None, protect=False, cancelled=None, progress=None, total=0, counter="wchar"):
     """Returns the output of 7-Zip. The password goes through its standard input, where ps can't see it:
     7-Zip asks for it when an archive needs it, and when -p, without a password, tells it to protect one.
@@ -101,7 +117,7 @@ def run(args, cwd=None, password=None, protect=False, cancelled=None, progress=N
     if process.returncode >= 2 or (process.returncode == 1 and "ERROR" in output):
         lines = [line for line in output.splitlines() if "ERROR" in line or "Can not" in line or "Cannot" in line]
         lines = lines or [line for line in output.splitlines() if line.strip()][-3:]
-        raise Error("\n".join(lines))
+        raise Error(format_error_lines(lines))
     return output
 
 
@@ -192,12 +208,11 @@ class Archive:
         """Returns the entries that are selected, or inside a selected folder. None selects everything."""
         if selection is None:
             return list(self.entries.values())
-        covered = []
-        for path, entry in self.entries.items():
-            parts = path.split("/")
-            if any("/".join(parts[:i + 1]) in selection for i in range(len(parts))):
-                covered.append(entry)
-        return covered
+        selected = selection if isinstance(selection, set) else set(selection)
+        if not selected:
+            return []
+        prefixes = tuple(path + "/" for path in selected)
+        return [entry for path, entry in self.entries.items() if path in selected or path.startswith(prefixes)]
 
     def needs_password(self, selection):
         """Whether an encrypted file is selected and the password is not known yet. None selects everything."""
@@ -208,13 +223,26 @@ class Archive:
         return [entry.path for entry in self.get_covered(selection)
                 if not entry.is_dir and os.path.lexists(os.path.join(dest, entry.path))]
 
+    def test_password(self, password, cancelled=None):
+        """Verifies password against the smallest encrypted file entry."""
+        encrypted_files = [entry for entry in self.entries.values() if entry.encrypted and not entry.is_dir]
+        if not encrypted_files:
+            return
+        target = min(encrypted_files, key=lambda entry: entry.size)
+        args = ["t", "-spd", "-scsUTF-8", self.source]
+        listing = write_selection_list([target.path])
+        args.append("@" + listing)
+        try:
+            run(args, password=password, cancelled=cancelled)
+        finally:
+            os.remove(listing)
+
     def extract(self, dest, selection=None, overwrite=True, cancelled=None, progress=None):
-        args = ["x", "-y", "-aoa" if overwrite else "-aos", "-snld", "-spd", "-scsUTF-8", "-o" + dest, self.source]
-        listing = None
-        if selection is not None:
-            handle, listing = tempfile.mkstemp(prefix="unfold-list-")
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write("\n".join(sorted(selection)) + "\n")
+        # -snld10 allows safe internal chained/hardlinked symlinks in 7-Zip 26.00
+        # while still blocking relative path-traversal escapes (unlike -snld20).
+        args = ["x", "-y", "-aoa" if overwrite else "-aos", "-snld10", "-spd", "-scsUTF-8", "-o" + dest, self.source]
+        listing = write_selection_list(selection) if selection is not None else None
+        if listing:
             args.append("@" + listing)
         try:
             total = sum(entry.size for entry in self.get_covered(selection) if not entry.is_dir)
@@ -222,6 +250,14 @@ class Archive:
         finally:
             if listing:
                 os.remove(listing)
+
+
+def write_selection_list(selection):
+    """Writes sorted archive entry paths to a temp UTF-8 listfile for 7-Zip's @list syntax."""
+    handle, listing = tempfile.mkstemp(prefix="unfold-list-")
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write("\n".join(sorted(selection)) + "\n")
+    return listing
 
 
 def create(out, fmt, sources, password=None, cancelled=None, progress=None):

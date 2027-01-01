@@ -26,6 +26,7 @@ install_data(
   'unfold/__init__.py',
   'unfold/application.py',
   'unfold/dialogs.py',
+  'unfold/dnd.py',
   'unfold/sevenzip.py',
   'unfold/window.py',
   install_dir: python_module_dir,

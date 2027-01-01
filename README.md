@@ -49,6 +49,7 @@ gir1.2-xapp-1.0
 python3-gi
 python3-setproctitle
 python3-xapp
+python3-xlib
 ```
 
 #### Dependencies for building

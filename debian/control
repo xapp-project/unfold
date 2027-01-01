@@ -25,6 +25,7 @@ Depends:
  python3-gi,
  python3-setproctitle,
  python3-xapp,
+ python3-xlib,
  xapp-symbolic-icons,
 Recommends:
  7zip-rar,
